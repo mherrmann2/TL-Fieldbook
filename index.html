@@ -86,7 +86,7 @@ input::placeholder,textarea::placeholder{color:#5C6670}
 /* map */
 .maptools{display:flex; gap:8px; flex-wrap:wrap; align-items:center}
 .maptools input{flex:1; min-width:140px}
-#map{height:330px; border-radius:10px; border:1px solid var(--line); background:#000}
+#map{isolation:isolate; height:330px; border-radius:10px; border:1px solid var(--line); background:#000}
 #shotWrap{display:none}
 #shotCanvas{width:100%; border-radius:10px; border:1px solid var(--line); background:#000; display:block; touch-action:manipulation}
 .mkchips button{font-weight:800}
@@ -160,6 +160,19 @@ button.on{background:var(--amber); border-color:var(--amber); color:#000; font-w
   background:var(--field); border:1px solid var(--line); border-radius:9px; padding:8px 10px}
 .saveitem .nm{font-weight:700; font-size:14px}
 .saveitem .ts{color:var(--dim); font-size:11px}
+/* sites */
+.sitebar{display:flex; gap:8px; overflow-x:auto; padding:8px 0; margin:4px 0 0; background:var(--bg); scrollbar-width:none}
+.sitebar::-webkit-scrollbar{display:none}
+.sitebar button{flex:0 0 auto; max-width:190px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-radius:999px; font-weight:700}
+body.multi .sitebar{position:sticky; top:var(--hdr,64px); z-index:850; border-bottom:1px solid var(--line)}
+body.multi{--stick:60px}
+html:has(body.multi){scroll-padding-top:calc(126px + env(safe-area-inset-top, 0px))}
+.sitetag{color:var(--amber) !important; white-space:nowrap}
+label .sitetag{letter-spacing:.04em}
+body.multi .medrow{grid-template-columns:26px 1.4fr 1fr 52px}
+.medrow .ms{display:none; padding:0; font-weight:800; font-size:13px; color:var(--dim)}
+body.multi .medrow .ms{display:block}
+.medrow .ms.set{border-color:var(--amber); color:var(--amber)}
 footer{max-width:760px; margin:0 auto; font-size:11px; color:var(--dim); text-align:center;
   padding:0 14px calc(30px + env(safe-area-inset-bottom, 0px))}
 </style>
@@ -213,13 +226,16 @@ footer{max-width:760px; margin:0 auto; font-size:11px; color:var(--dim); text-al
       <button id="btnParsePlan" class="btn-amber">Read plan</button>
     </div>
     <div id="reviewWrap" style="display:none; margin-top:4px">
-      <div class="hint">Review before applying — nothing is written until you tap Apply.</div>
+      <div class="hint">Review before applying — nothing is written until you tap Apply. <span id="importSite" class="sitetag"></span></div>
       <div class="mklist" id="reviewList" style="margin-top:8px"></div>
       <div id="missingNote"></div>
       <button id="btnApplyPlan" class="btn-amber" style="margin-top:8px">Apply checked</button>
     </div>
   </div>
 </details>
+
+<div class="sitebar" id="siteBar"></div>
+<div id="siteEdit"></div>
 
 <section class="sec"><div class="bar">Operation</div><div class="bd">
   <div class="grid2">
@@ -563,7 +579,8 @@ footer{max-width:760px; margin:0 auto; font-size:11px; color:var(--dim); text-al
 "use strict";
 /* ============ state ============ */
 const S = { v:{}, multi:{ optype:new Set(), occ:new Set(), hazchips:new Set() }, tool:null,
-            mapMode:"live", markers:[], shot:null, mid:0, autof:{}, captures:[], roads:false, labels:true, route:{live:[],shot:[]} };
+            mapMode:"live", markers:[], shot:null, mid:0, autof:{}, captures:[], roads:false, labels:true, route:{live:[],shot:[]},
+            sites:[{id:1,name:"",d:null}], site:1 };
 const ROUTE_C="#22E0F0";
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
@@ -581,7 +598,8 @@ function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.add("sh
     const row=document.createElement("div"); row.className="medrow";
     row.innerHTML='<div class="n">'+i+'.</div>'+
       '<input type="text" data-k="med'+i+'n" placeholder="Medic">'+
-      '<input type="text" data-k="med'+i+'a" placeholder="Assignment">';
+      '<input type="text" data-k="med'+i+'a" placeholder="Assignment">'+
+      '<button type="button" class="ms" data-ms="'+i+'" aria-label="Site for medic '+i+'">—</button>';
     host.appendChild(row);
   }
 })();
@@ -671,12 +689,11 @@ function mkIcon(type){
     iconSize:[34,19], iconAnchor:[17,9]});
 }
 function addLiveMarker(type, lat, lng, label, addr, ed){
-  if(!map || typeof L==="undefined") return;
-  const id=++S.mid;
-  const lm=L.marker([lat,lng],{icon:mkIcon(type), draggable:true}).addTo(map);
+  const id=++S.mid, hasMap=!!(map && typeof L!=="undefined");
+  const lm=hasMap ? L.marker([lat,lng],{icon:mkIcon(type), draggable:true}).addTo(map) : null;
   const rec={id:id, mode:"live", type:type, lat:lat, lng:lng,
              label:label||"", addr:addr||null, labelEdited:!!ed, lm:lm};
-  lm.on("dragend", function(){
+  if(lm) lm.on("dragend", function(){
     const p=lm.getLatLng(); rec.lat=p.lat; rec.lng=p.lng;
     if(!rec.labelEdited){ rec.label=""; rec.addr=null; renderMk(); reverseGeo(rec); }
     syncMarkerFields(); touch();
@@ -696,8 +713,8 @@ function haversine(a,b){
     Math.cos(a.lat*toR)*Math.cos(b.lat*toR)*Math.sin(dLng/2)*Math.sin(dLng/2);
   return 2*R*Math.asin(Math.sqrt(Math.min(1,h)));
 }
-function routeMiles(){
-  const p=S.route.live; let d=0;
+function routeMiles(pts){
+  const p=pts||S.route.live; let d=0;
   for(let i=1;i<p.length;i++) d+=haversine(p[i-1],p[i]);
   return d;
 }
@@ -749,7 +766,9 @@ function mkValue(m){
   }
   return "";
 }
+let siteLoading=false;
 function syncMarkerFields(){
+  if(siteLoading) return;
   const want={};
   Object.keys(FIELD_BIND).forEach(function(type){
     const slots=FIELD_BIND[type];
@@ -774,6 +793,7 @@ function syncMarkerFields(){
 let geoQ=Promise.resolve();
 function reverseGeo(m){
   if(m.mode!=="live") return;
+  const sid=S.site;
   geoQ=geoQ.then(function(){ return new Promise(function(done){
     fetch("https://nominatim.openstreetmap.org/reverse?format=json&zoom=18&lat="+m.lat+"&lon="+m.lng)
       .then(r=>r.json())
@@ -785,7 +805,8 @@ function reverseGeo(m){
         if(s){
           m.addr=s;
           if(!m.label && !m.labelEdited) m.label=s;
-          renderMk(); syncMarkerFields();
+          if(S.markers.indexOf(m)>=0){ renderMk(); syncMarkerFields(); touch(); }
+          else lateGeo(sid, m, s);
         }
         setTimeout(done,1100);
       })
@@ -817,9 +838,9 @@ $("#btnLoc").addEventListener("click", function(){
 const cv=$("#shotCanvas"), cx=cv.getContext("2d");
 $("#shotFile").addEventListener("change", function(e){
   const f=e.target.files && e.target.files[0]; if(!f) return;
-  const rd=new FileReader();
+  const rd=new FileReader(), sid=S.site;
   rd.onload=function(){ const img=new Image();
-    img.onload=function(){ S.shot={img:img,w:img.naturalWidth,h:img.naturalHeight}; S.shotURL=rd.result; drawShot(); touch(); };
+    img.onload=function(){ if(sid!==S.site){ toast("Site changed — load that screenshot again"); return; } shotTok++; S.shot={img:img,w:img.naturalWidth,h:img.naturalHeight}; S.shotURL=rd.result; drawShot(); touch(); };
     img.src=rd.result; };
   rd.readAsDataURL(f);
 });
@@ -936,21 +957,21 @@ function setLabels(on){
   if(S.mapMode==="shot") drawShot();
   touch();
 }
-async function captureMap(){
-  if(S.mapMode==="shot"){
-    if(!S.shot) return null;
-    const c=document.createElement("canvas"); c.width=cv.width; c.height=cv.height;
-    const g=c.getContext("2d"); g.drawImage(S.shot.img,0,0,c.width,c.height);
-    strokeRoute(g, S.route.shot.map(p=>({x:p.rx*c.width, y:p.ry*c.height})), Math.max(1,c.width/700));
+async function captureFrom(o){
+  if(o.mode==="shot"){
+    if(!o.img) return null;
+    const c=document.createElement("canvas"); c.width=o.w; c.height=o.h;
+    const g=c.getContext("2d"); g.drawImage(o.img,0,0,c.width,c.height);
+    strokeRoute(g, o.route.shot.map(p=>({x:p.rx*c.width, y:p.ry*c.height})), Math.max(1,c.width/700));
     const h=Math.max(15,c.width*0.024);
-    S.markers.filter(m=>m.mode==="shot").forEach(function(m){
+    o.shotM.forEach(function(m){
       drawBadge(g, m.rx*c.width, m.ry*c.height, m.type, S.labels?m.label:"", h, c);
     });
     northArrow(g, c.width, c.height);
     return {url:c.toDataURL("image/jpeg",0.88), w:c.width, h:c.height};
   }
   if(!map) return null;
-  const size=map.getSize(), z=map.getZoom(), pb=map.getPixelBounds();
+  const size=map.getSize(), z=o.z, pb=o.pb;
   const scale=2, TS=256;
   const c=document.createElement("canvas"); c.width=size.x*scale; c.height=size.y*scale;
   const g=c.getContext("2d"); g.scale(scale,scale);
@@ -958,10 +979,10 @@ async function captureMap(){
   const ok=await paintTiles(g, TILE, z, pb, TS);
   if(!ok) return null;
   if(S.roads) for(let i=0;i<ROAD_TILES.length;i++) await paintTiles(g, ROAD_TILES[i], z, pb, TS);
-  strokeRoute(g, S.route.live.map(function(p){
+  strokeRoute(g, o.route.live.map(function(p){
     const q=map.project([p.lat,p.lng], z); return {x:q.x-pb.min.x, y:q.y-pb.min.y};
   }), 1);
-  S.markers.filter(m=>m.mode==="live").forEach(function(m){
+  o.live.forEach(function(m){
     const p=map.project([m.lat,m.lng], z);
     drawBadge(g, p.x-pb.min.x, p.y-pb.min.y, m.type, S.labels?m.label:"", 17, {width:size.x, height:size.y});
   });
@@ -970,6 +991,27 @@ async function captureMap(){
   g.fillStyle="#fff"; g.font="8px Helvetica,Arial"; g.textAlign="left"; g.textBaseline="middle";
   g.fillText("Imagery: Esri", 4, size.y-5.5);
   return {url:c.toDataURL("image/jpeg",0.88), w:size.x, h:size.y};
+}
+function captureMap(){
+  if(S.mapMode!=="shot" && !map) return Promise.resolve(null);
+  return captureFrom({mode:S.mapMode, img:S.shot&&S.shot.img, w:cv.width, h:cv.height,
+    z:map?map.getZoom():0, pb:map?map.getPixelBounds():null, route:S.route,
+    live:S.markers.filter(m=>m.mode==="live"), shotM:S.markers.filter(m=>m.mode==="shot")});
+}
+/* map image for a stored site snapshot — does not move the map on screen */
+async function captureSite(d){
+  if(d.mapMode==="shot"){
+    if(!d.shot) return null;
+    const img=await loadImg(d.shot);
+    const sc=Math.min(1, 1600/img.naturalWidth);
+    return captureFrom({mode:"shot", img:img, w:Math.round(img.naturalWidth*sc), h:Math.round(img.naturalHeight*sc),
+      route:d.route, shotM:d.shotM});
+  }
+  if(!map || !d.view || !(d.moved || d.live.length || d.route.live.length)) return null;
+  const sz=map.getSize(), p=map.project([d.view.lat,d.view.lng], d.view.z);
+  const x=Math.round(p.x-sz.x/2), y=Math.round(p.y-sz.y/2);
+  return captureFrom({mode:"live", z:d.view.z, pb:{min:{x:x,y:y},max:{x:x+sz.x,y:y+sz.y}},
+    route:d.route, live:d.live});
 }
 
 /* ============ appendix captures ============ */
@@ -995,7 +1037,7 @@ $("#btnCapture").addEventListener("click", async function(){
     const cap=await captureMap();
     if(!cap){ toast(S.mapMode==="shot" ? "Load a screenshot first" : "Map tiles unavailable — check signal"); return; }
     const small=await downscale(cap.url, 1000, 0.8) || cap;
-    S.captures.push({id:++S.mid, url:small.url, w:small.w, h:small.h, caption:""});
+    S.captures.push({id:++S.mid, url:small.url, w:small.w, h:small.h, caption:S.sites.length>1?siteName(S.site):""});
     renderCaps(); touch();
     toast("Capture "+S.captures.length+" added to appendix");
   }catch(err){ toast("Capture failed — "+(err&&err.message?err.message:"unknown")); }
@@ -1036,8 +1078,14 @@ function northArrow(g,w,h){
 
 /* ============ PDF ============ */
 const PM=26, PW=560, LH=17, BAR=13, PAD=5, PAGE_W=612, PAGE_H=792;
-function v(k){ return (S.v[k]||"").trim(); }
-function segv(k){ return S.v[k]||""; }
+let PX=null;   /* site being printed; null = the form as it stands */
+function v(k){ return (((PX && SITE_KEYS.has(k)) ? PX.v[k] : S.v[k])||"").trim(); }
+function segv(k){ return ((PX && SITE_KEYS.has(k)) ? PX.v[k] : S.v[k])||""; }
+function mset(m){ return PX ? new Set(PX[m]||[]) : S.multi[m]; }
+function medA(i){
+  const a=v("med"+i+"a"), t=S.sites.length>1 ? siteNo(S.v["med"+i+"s"]) : 0;
+  return t ? "S"+t+(a?" · "+a:"") : a;
+}
 function fmtDate(s){ if(!s) return ""; const p=s.split("-"); return p.length===3 ? (+p[1])+"/"+(+p[2])+"/"+p[0] : s; }
 
 function pdfHelpers(doc){
@@ -1074,7 +1122,7 @@ function pdfHelpers(doc){
     x=H.opt(x,y,"Y",val==="Y",6); x=H.opt(x,y,"N",val==="N",9); return x;
   };
   H.sec=function(yTop,title,nRows,rowH,extra){
-    rowH=rowH||LH; extra=extra||0;
+    rowH=rowH||H.rowH||LH; extra=extra||0;
     const h=BAR+nRows*rowH+PAD+extra;
     doc.setLineWidth(1.1); doc.setDrawColor(0); doc.rect(PM,yTop,PW,h);
     doc.setFillColor(0,0,0); doc.rect(PM,yTop,PW,BAR,"F");
@@ -1110,7 +1158,7 @@ function pdfHelpers(doc){
   return H;
 }
 
-function buildPdf(mapCap){
+function buildPdf(mapCap, multi){
   const jsPDF = window.jspdf.jsPDF;
   const doc = new jsPDF({unit:"pt", format:"letter"});
   doc.setProperties({title:"TEMS Team Leader Tactical Worksheet"});
@@ -1118,11 +1166,12 @@ function buildPdf(mapCap){
   const half=PM+PW/2;
   let y, s, x;
 
-  /* ---------- PAGE 1 ---------- */
   const caps=(S.captures||[]).filter(c=>c && c.url);
-  const NP=2+Math.ceil(caps.length/2);
-  y=H.header("Page 1 of "+NP+" — Operational  |  Completed digitally via TEMS TL app");
+  const MAIN=multi ? 1+multi.length : 2;
+  const NP=MAIN+Math.ceil(caps.length/2);
+  let GAP=6;
 
+  function pOp(){
   s=H.sec(y,"OPERATION",3);
   x=H.lab(PM+5,s.r[0],"Date:"); x=H.tf(x+3,s.r[0],62,fmtDate(v("date")));
   x=H.lab(x+8,s.r[0],"Brief Time:"); x=H.tf(x+3,s.r[0],48,v("brief"));
@@ -1134,8 +1183,10 @@ function buildPdf(mapCap){
   x=H.opt(x,s.r[1],"Other:",S.multi.optype.has("Other"));
   H.tf(x,s.r[1],PM+PW-x-8, S.multi.optype.has("Other")?v("optypeOther"):"");
   x=H.lab(PM+5,s.r[2],"Operation Location:"); H.tf(x+3,s.r[2],PM+PW-x-8,v("oploc"));
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pKey(){
   s=H.sec(y,"KEY LOCATIONS",3);
   x=H.lab(PM+5,s.r[0],"CCP — Primary:",8,true); H.tf(x+3,s.r[0],half-x-12,v("ccp1"));
   x=H.lab(half+4,s.r[0],"AEP — Primary:",8,true); H.tf(x+3,s.r[0],PM+PW-x-8,v("aep1"));
@@ -1144,8 +1195,10 @@ function buildPdf(mapCap){
   x=H.lab(PM+5,s.r[2],"TEMS Staging:"); H.tf(x+3,s.r[2],half-x-12,v("staging"));
   x=H.lab(half+4,s.r[2],"CCP cover/security verified:");
   H.yn(x+4,s.r[2],segv("ccpcov"));
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pHaz(){
   s=H.sec(y,"SCENE HAZARDS  &  OCCUPANT MEDICAL INTEL",4);
   const hz=v("hazards").replace(/\s+/g," ");
   let hz1=hz, hz2="";
@@ -1161,15 +1214,17 @@ function buildPdf(mapCap){
   H.tf(x+3,s.r[0],w1,hz1);
   H.tf(PM+5,s.r[1],w2,hz2);
   x=H.lab(PM+5,s.r[2],"Hazards:",8,true); x+=4;
-  ["Suspected traps","Drugs on scene"].forEach(function(t){ x=H.opt(x,s.r[2],t,S.multi.hazchips.has(t),7); });
+  ["Suspected traps","Drugs on scene"].forEach(function(t){ x=H.opt(x,s.r[2],t,mset("hazchips").has(t),7); });
   x=H.lab(x+6,s.r[2],"Occupants:",8,true); x+=4;
-  ["Children","Elderly","Pregnant","Medical conditions"].forEach(function(t){ x=H.opt(x,s.r[2],t,S.multi.occ.has(t),7); });
+  ["Children","Elderly","Pregnant","Medical conditions"].forEach(function(t){ x=H.opt(x,s.r[2],t,mset("occ").has(t),7); });
   x=H.lab(PM+5,s.r[3],"HAZMAT flag (fentanyl / lab):",8,true);
   x=H.yn(x+4,s.r[3],segv("hazmat"));
   x=H.lab(x+4,s.r[3],"Details:");
   H.tf(x+3,s.r[3],PM+PW-x-8,v("hazdet"));
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pPers(){
   s=H.sec(y,"TEMS PERSONNEL   ( NAME  /  ASSIGNMENT )   &   WHOLE BLOOD",7,16);
   const NW=104;
   for(let i=0;i<5;i++){
@@ -1177,11 +1232,11 @@ function buildPdf(mapCap){
     H.lab(PM+5,rr,(i+1)+".",8,true);
     x=H.tf(PM+22,rr,NW,v("med"+(i+1)+"n"));
     x=H.lab(x+3,rr,"/");
-    H.tf(x+4,rr,half-x-12,v("med"+(i+1)+"a"));
+    H.tf(x+4,rr,half-x-12,medA(i+1));
     H.lab(half+4,rr,(i+6)+".",8,true);
     x=H.tf(half+22,rr,NW,v("med"+(i+6)+"n"));
     x=H.lab(x+3,rr,"/");
-    H.tf(x+4,rr,PM+PW-x-8,v("med"+(i+6)+"a"));
+    H.tf(x+4,rr,PM+PW-x-8,medA(i+6));
   }
   x=H.lab(PM+5,s.r[5],"Specialty resources on scene:");
   H.tf(x+3,s.r[5],PM+PW-x-8,v("specialty"));
@@ -1189,8 +1244,10 @@ function buildPdf(mapCap){
   x=H.lab(x+4,s.r[6],"Carrier:"); x=H.tf(x+3,s.r[6],95,v("wbcarrier"));
   x=H.lab(x+6,s.r[6],"Cooler loc:"); x=H.tf(x+3,s.r[6],95,v("wbcooler"));
   x=H.lab(x+6,s.r[6],"Admin medic (Hyannis):"); H.tf(x+3,s.r[6],PM+PW-x-8,v("wbadmin"));
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pFire(){
   s=H.sec(y,"FIRE PLAN",4);
   x=H.lab(PM+5,s.r[0],"Fire-as-weapon indicators (accelerants known / threatened):",8,true);
   x=H.yn(x+4,s.r[0],segv("faw"));
@@ -1203,8 +1260,10 @@ function buildPdf(mapCap){
   x=H.lab(PM+5,s.r[2],"Fire evacuation signal:"); H.tf(x+3,s.r[2],PM+PW-x-8,v("firesig"));
   x=H.lab(PM+5,s.r[3],"Burn / smoke casualty & decon plan:");
   H.tf(x+3,s.r[3],PM+PW-x-8,v("burnplan"));
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pUtil(){
   s=H.sec(y,"UTILITIES PLAN   (shutoffs requested through fire alarm / FD command)",5,16);
   const cu=PM+5, cs=PM+72, cd=PM+208, cl=PM+415;
   H.lab(cu,s.r[0],"UTILITY",7.5,true); H.lab(cs,s.r[0],"STATUS",7.5,true);
@@ -1220,8 +1279,10 @@ function buildPdf(mapCap){
   x=H.yn(x+4,s.r[4],segv("utreq"));
   x=H.lab(x+6,s.r[4],"Time:");
   H.tf(x+3,s.r[4],70,v("utreqtime"));
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pMci(){
   s=H.sec(y,"MCI REFERENCE  (MA EMS MCI PLAN — REGION 5)  &  METHANE REPORT",4,15);
   x=H.lab(PM+5,s.r[0],"LEVELS:",8,true);
   x=H.lab(x+6,s.r[0],"1: 1–10      2: 11–30      3: 31–50      4: 51–200      5: 200+      6: Extended ops",8.5,true);
@@ -1240,18 +1301,18 @@ function buildPdf(mapCap){
   }
   methane(s.r[2],[["M","Major incident declared"],["E","Exact location + staging"],["T","Type of incident"],["H","Hazards present / potential"]]);
   methane(s.r[3],[["A","Access / egress routes"],["N","Numbers — casualties, dead & injured"],["E","Emergency services on scene / required"]]);
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pComms(){
   s=H.sec(y,"COMMS",1);
   x=H.lab(PM+5,s.r[0],"Primary:",8,true); x=H.tf(x+3,s.r[0],135,v("comm1"));
   x=H.lab(x+12,s.r[0],"Backup:",8,true); x=H.tf(x+3,s.r[0],135,v("comm2"));
   x=H.lab(x+12,s.r[0],"Local FD channel:",8,true); H.tf(x+3,s.r[0],PM+PW-x-8,v("commfd"));
-  H.footer();
+  y=s.bottom+GAP;
+  }
 
-  /* ---------- PAGE 2 ---------- */
-  doc.addPage();
-  y=H.header("Page 2 of "+NP+" — Support & Reference");
-
+  function pFd(){
   s=H.sec(y,"LOCAL FIRE DEPARTMENT",3);
   x=H.lab(PM+5,s.r[0],"Department:"); H.tf(x+3,s.r[0],half-x-12,v("fddept"));
   x=H.lab(half+4,s.r[0],"Point of Contact:"); H.tf(x+3,s.r[0],PM+PW-x-8,v("fdpoc"));
@@ -1260,8 +1321,10 @@ function buildPdf(mapCap){
   x=H.lab(x+6,s.r[2],"Briefed:",8,true); x=H.yn(x+4,s.r[2],segv("fdbrf"));
   x=H.lab(x+6,s.r[2],"Staging:",8,true); x=H.yn(x+4,s.r[2],segv("fdstg"));
   x=H.lab(x+6,s.r[2],"Location:"); H.tf(x+3,s.r[2],PM+PW-x-8,v("fdstgloc"));
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pMap(){
   /* scene map / sketch */
   const skH=252;
   s=H.sec(y,"SCENE MAP",0,LH,skH);
@@ -1327,14 +1390,18 @@ function buildPdf(mapCap){
       doc.text(ln, PM+8, gy1-2-(legendLines.length-1-i)*9);
     });
   }
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pAero(){
   s=H.sec(y,"AEROMEDICAL — BOSTON MEDFLIGHT",2);
   H.lab(PM+5,s.r[0],"Request via local FD dispatch or Barnstable County Control",8.5,true);
   x=H.lab(PM+5,s.r[1],"LZ location:"); x=H.tf(x+3,s.r[1],210,v("lzloc"));
   x=H.lab(x+8,s.r[1],"LZ hazards:"); H.tf(x+3,s.r[1],PM+PW-x-8,v("lzhaz"));
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pK9(){
   s=H.sec(y,"K9 EMERGENCIES",3);
   x=H.lab(PM+5,s.r[0],"Primary K9 / Handler:"); H.tf(x+3,s.r[0],half-x-12,v("k91"));
   x=H.lab(half+4,s.r[0],"Secondary K9 / Handler:"); H.tf(x+3,s.r[0],PM+PW-x-8,v("k92"));
@@ -1342,14 +1409,18 @@ function buildPdf(mapCap){
   x=H.yn(x+4,s.r[1],segv("k9fd"));
   H.lab(x+8,s.r[1],"VET: Kevin Smith (Hyannis Animal Hospital) (802) 598-7105 — CALL FOR ALL K9 EMERGENCIES",8,true);
   H.lab(PM+5,s.r[2],"Transport:  Hyannis Animal Hospital (508) 775-4521   •   CC Vet Specialists, Buzzards Bay — 24 HR (508) 759-5125   •   CC Vet Specialists, S. Dennis (508) 398-7575",7,false);
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pExt(){
   s=H.sec(y,"EXTENDED OPERATIONS",1);
   x=H.lab(PM+5,s.r[0],"Rehab area:"); x=H.tf(x+3,s.r[0],130,v("rehab"));
   x=H.lab(x+8,s.r[0],"Hydration / resupply:"); x=H.tf(x+3,s.r[0],120,v("hydr"));
   x=H.lab(x+8,s.r[0],"Relief cycle:"); H.tf(x+3,s.r[0],PM+PW-x-8,v("relief"));
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pFac(){
   const facH=78;
   s=H.sec(y,"MEDICAL FACILITIES",0,LH,facH);
   const ft=y+BAR;
@@ -1380,19 +1451,160 @@ function buildPdf(mapCap){
     ["TRAUMA — MASS GENERAL  •  Level 1, Burns",true],
     ["55 Fruit St, Boston  •  (617) 724-4100",false]
   ]);
-  y=s.bottom+6;
+  y=s.bottom+GAP;
+  }
 
+  function pCmd(){
   s=H.sec(y,"COMMAND STRUCTURE",1);
   x=H.lab(PM+5,s.r[0],"TEMS TL:",8,true); x=H.tf(x+3,s.r[0],205,v("temstl"));
   x=H.lab(x+16,s.r[0],"Tactical Commander:",8,true); H.tf(x+3,s.r[0],PM+PW-x-8,v("taccom"));
-  H.footer();
+  y=s.bottom+GAP;
+  }
+
+  /* ---------- multi-site: overview sections ---------- */
+  function medsAt(id){
+    const out=[]; for(let i=1;i<=10;i++){ const n=v("med"+i+"n"); if(n && String(S.v["med"+i+"s"]||"")===String(id)) out.push(surnameOf(n)); }
+    return out.join(", ");
+  }
+  function pOpAll(){
+    s=H.sec(y,"OPERATION — "+multi.length+" SITES",2);
+    x=H.lab(PM+5,s.r[0],"Date:"); x=H.tf(x+3,s.r[0],62,fmtDate(v("date")));
+    x=H.lab(x+8,s.r[0],"Brief Time:"); x=H.tf(x+3,s.r[0],48,v("brief"));
+    x=H.lab(x+8,s.r[0],"Sunrise:"); x=H.tf(x+3,s.r[0],42,v("sunrise"));
+    x=H.lab(x+8,s.r[0],"Sunset:"); x=H.tf(x+3,s.r[0],42,v("sunset"));
+    x=H.lab(x+8,s.r[0],"Weather:"); H.tf(x+3,s.r[0],PM+PW-x-8,v("weather"));
+    x=H.lab(PM+5,s.r[1],"Op Type:",8,true); x+=4;
+    ["Warrant","Barricade","Hostage","High-Risk Arrest","Security Detail"].forEach(function(t){ x=H.opt(x,s.r[1],t,S.multi.optype.has(t),7); });
+    x=H.opt(x,s.r[1],"Other:",S.multi.optype.has("Other"));
+    H.tf(x,s.r[1],PM+PW-x-8, S.multi.optype.has("Other")?v("optypeOther"):"");
+    y=s.bottom+GAP;
+  }
+  function pSites(){
+    const two=multi.length<=3;
+    s=H.sec(y,"SITES   (full plan for each on its own page)",multi.length*(two?2:1),15);
+    multi.forEach(function(st,i){
+      PX=st.d;
+      const r1=s.r[two?i*2:i];
+      x=H.lab(PM+5,r1,fitText(siteTitle(st,i),170),8.5,true);
+      const locR = two ? PM+PW-8 : PM+PW-190;
+      H.tf(x+6,r1,locR-x-6-(segv("hazmat")==="Y"?52:0),v("oploc"));
+      if(segv("hazmat")==="Y") H.lab(locR-46,r1,"HAZMAT",8.5,true);
+      if(two){
+        const r2=s.r[i*2+1];
+        x=H.lab(PM+18,r2,"CCP:"); x=H.tf(x+3,r2,128,v("ccp1"));
+        x=H.lab(x+6,r2,"AEP:"); x=H.tf(x+3,r2,128,v("aep1"));
+        x=H.lab(x+6,r2,"TEMS:",8,true); H.tf(x+3,r2,PM+PW-x-11,medsAt(st.id));
+      } else {
+        x=H.lab(locR+6,r1,"TEMS:",8,true); H.tf(x+3,r1,PM+PW-x-11,medsAt(st.id));
+      }
+      PX=null;
+    });
+    y=s.bottom+GAP;
+  }
+  function fitText(t,w){
+    doc.setFont("helvetica","bold"); doc.setFontSize(8.5);
+    if(doc.getTextWidth(t)<=w) return t;
+    while(t.length>1 && doc.getTextWidth(t+"…")>w) t=t.slice(0,-1);
+    return t.trim()+"…";
+  }
+  function pCommsAll(){
+    s=H.sec(y,"COMMS",1);
+    x=H.lab(PM+5,s.r[0],"Primary:",8,true); x=H.tf(x+3,s.r[0],135,v("comm1"));
+    x=H.lab(x+12,s.r[0],"Backup:",8,true); x=H.tf(x+3,s.r[0],135,v("comm2"));
+    H.dimlab(x+12,s.r[0],"Local FD channel is on each site page",7.5);
+    y=s.bottom+GAP;
+  }
+  function pAeroAll(){
+    s=H.sec(y,"AEROMEDICAL — BOSTON MEDFLIGHT",1);
+    x=H.lab(PM+5,s.r[0],"Request via local FD dispatch or Barnstable County Control",8.5,true);
+    H.dimlab(x+10,s.r[0],"LZ is on each site page",7.5);
+    y=s.bottom+GAP;
+  }
+  function pSiteHead(st,i){
+    s=H.sec(y,siteTitle(st,i).toUpperCase(),3);
+    x=H.lab(PM+5,s.r[0],"Location:",8,true); H.tf(x+3,s.r[0],PM+PW-x-11,v("oploc"));
+    x=H.lab(PM+5,s.r[1],"TEMS at this site:",8,true); x=H.tf(x+3,s.r[1],300,medsAt(st.id));
+    x=H.lab(x+8,s.r[1],"Local FD channel:",8,true); H.tf(x+3,s.r[1],PM+PW-x-11,v("commfd"));
+    x=H.lab(PM+5,s.r[2],"MedFlight LZ:",8,true); x=H.tf(x+3,s.r[2],230,v("lzloc"));
+    x=H.lab(x+8,s.r[2],"LZ hazards:"); H.tf(x+3,s.r[2],PM+PW-x-11,v("lzhaz"));
+    y=s.bottom+GAP;
+  }
+  /* map fills whatever is left on the page; pins listed beside it */
+  function pSiteMap(st){
+    const d=st.d, cap=st.cap, boxH=PAGE_H-26-y;
+    s=H.sec(y,"SCENE MAP",0,LH,boxH-BAR-PAD);
+    const ty=y+BAR+6, bh=boxH-BAR-12, lw=170;
+    const bx=PM+lw+14, bw=PW-lw-22;
+    let ly=ty+8;
+    const mode=d.mapMode||"live", rt=(d.route||{})[mode]||[];
+    if(rt.length>1){
+      doc.setDrawColor(0); doc.setLineWidth(3.2); doc.line(PM+8,ly-2,PM+30,ly-2);
+      doc.setDrawColor(34,224,240); doc.setLineWidth(1.8); doc.line(PM+8,ly-2,PM+30,ly-2); doc.setDrawColor(0);
+      H.lab(PM+37,ly,"Route"+(mode==="live"?" "+routeMiles(rt).toFixed(2)+" mi":""),7.5,false); ly+=14;
+    }
+    const pins=mode==="live"?d.live:d.shotM;
+    let shown=0;
+    pins.forEach(function(m){
+      doc.setFont("helvetica","normal"); doc.setFontSize(7.5);
+      const val=mkValue(Object.assign({mode:mode},m));
+      const lines=(val?doc.splitTextToSize(val,lw-40):[""]).slice(0,2);
+      const hh=Math.max(13,lines.length*8.5+4);
+      if(ly+hh-8>ty+bh-8) return;
+      const c=MK[m.type]||"#999999";
+      doc.setFillColor(parseInt(c.slice(1,3),16),parseInt(c.slice(3,5),16),parseInt(c.slice(5,7),16));
+      doc.setDrawColor(0); doc.setLineWidth(0.7); doc.roundedRect(PM+8,ly-7.5,25,10,2,2,"FD");
+      doc.setFont("helvetica","bold"); doc.setFontSize(6.5); doc.setTextColor(DARK_TEXT[m.type]?0:255);
+      doc.text(m.type,PM+20.5,ly-0.4,{align:"center"}); doc.setTextColor(0);
+      doc.setFont("helvetica","normal"); doc.setFontSize(7.5);
+      lines.forEach(function(t,k){ doc.text(t,PM+37,ly+k*8.5); });
+      ly+=hh; shown++;
+    });
+    if(shown<pins.length) H.dimlab(PM+8,ty+bh-1,"+ "+(pins.length-shown)+" more on map",7);
+    if(cap){
+      doc.setFillColor(240); doc.rect(bx,ty,bw,bh,"F");
+      const rto=Math.min(bw/cap.w,bh/cap.h), iw=cap.w*rto, ih=cap.h*rto;
+      const ix=bx+(bw-iw)/2, iy=ty+(bh-ih)/2;
+      doc.addImage(cap.url,"JPEG",ix,iy,iw,ih);
+      doc.setLineWidth(0.6); doc.setDrawColor(0); doc.rect(ix,iy,iw,ih);
+    } else {
+      doc.setDrawColor(200); doc.setLineWidth(0.4);
+      for(let gx=bx; gx<=bx+bw; gx+=18) doc.line(gx,ty,gx,ty+bh);
+      for(let gy=ty; gy<=ty+bh; gy+=18) doc.line(bx,gy,bx+bw,gy);
+      doc.setDrawColor(0);
+    }
+    y=s.bottom+GAP;
+  }
+
+  if(multi){
+    H.rowH=15; GAP=4;
+    y=H.header("Page 1 of "+NP+" — Op Overview, All Sites  |  Completed digitally via TEMS TL app");
+    [pOpAll,pSites,pPers,pMci,pCommsAll,pAeroAll,pK9,pExt,pFac,pCmd].forEach(f=>f());
+    H.footer();
+    multi.forEach(function(st,i){
+      doc.addPage();
+      y=H.header("Page "+(i+2)+" of "+NP+" — "+siteTitle(st,i));
+      PX=st.d;
+      try{ pSiteHead(st,i); pKey(); pHaz(); pFire(); pUtil(); pFd(); pSiteMap(st); }
+      finally{ PX=null; }
+      H.footer();
+    });
+    H.rowH=0; GAP=6;
+  } else {
+    y=H.header("Page 1 of "+NP+" — Operational  |  Completed digitally via TEMS TL app");
+    [pOp,pKey,pHaz,pPers,pFire,pUtil,pMci,pComms].forEach(f=>f());
+    H.footer();
+    doc.addPage();
+    y=H.header("Page 2 of "+NP+" — Support & Reference");
+    [pFd,pMap,pAero,pK9,pExt,pFac,pCmd].forEach(f=>f());
+    H.footer();
+  }
 
   /* ---------- APPENDIX: MAP CAPTURES ---------- */
   const BLK=330;
   caps.forEach(function(c,i){
     if(i%2===0){
       doc.addPage();
-      y=H.header("Page "+(3+i/2)+" of "+NP+" — Appendix: Scene Map Captures");
+      y=H.header("Page "+(MAIN+1+i/2)+" of "+NP+" — Appendix: Scene Map Captures");
     }
     const by = (i%2===0) ? y : y+BLK+6;
     const title = (c.caption||"").trim() || ("Capture "+(i+1));
@@ -1413,15 +1625,25 @@ function buildPdf(mapCap){
 $("#btnPdf").addEventListener("click", async function(){
   const btn=this; btn.disabled=true; btn.textContent="Building…";
   try{
-    let cap=null;
-    try{ cap=await captureMap(); }catch(err){ cap=null; }
-    if(S.mapMode==="live" && !cap && S.markers.some(m=>m.mode==="live"))
-      toast("Map tiles unavailable — PDF will use blank sketch grid");
-    const doc=buildPdf(cap);
+    let cap=null, multi=null;
+    if(S.sites.length>1){
+      multi=S.sites.map(st=>({id:st.id, name:st.name, d:st.id===S.site ? snapSite() : fullSnap(st.d), cap:null}));
+      for(let i=0;i<multi.length;i++){
+        btn.textContent="Site "+(i+1)+"…";
+        try{ multi[i].cap=await captureSite(multi[i].d); }catch(err){ multi[i].cap=null; }
+      }
+      if(multi.some(st=>!st.cap && st.d.mapMode==="live" && st.d.live.length))
+        toast("Map tiles unavailable — PDF will use blank sketch grid");
+    } else {
+      try{ cap=await captureMap(); }catch(err){ cap=null; }
+      if(S.mapMode==="live" && !cap && S.markers.some(m=>m.mode==="live"))
+        toast("Map tiles unavailable — PDF will use blank sketch grid");
+    }
+    const doc=buildPdf(cap, multi);
     const stamp=new Date();
     const hh=String(stamp.getHours()).padStart(2,"0")+String(stamp.getMinutes()).padStart(2,"0");
     const locp=(v("oploc")||"op").replace(/[^\w]+/g,"_").replace(/^_+|_+$/g,"").slice(0,24)||"op";
-    const fname="TEMS_TL_"+locp+"_"+hh+".pdf";
+    const fname="TEMS_TL_"+locp+(multi?"_"+multi.length+"sites":"")+"_"+hh+".pdf";
     const blob=doc.output("blob");
     let shared=false;
     if(navigator.canShare){
@@ -1474,10 +1696,23 @@ function serialize(){
     roads:!!S.roads, labels:S.labels!==false,
     ev:JSON.parse(JSON.stringify(S.ev||{})),
     route:{live:S.route.live.slice(), shot:S.route.shot.slice()},
-    shot:null, view:null, ts:Date.now() };
-  if(map){ const c=map.getCenter(); st.view={lat:c.lat,lng:c.lng,z:map.getZoom()}; }
+    shot:null, view:curView(), ts:Date.now() };
   if(S.shotURL && S.shotURL.length<2500000) st.shot=S.shotURL;
+  if(S.sites.length>1){
+    /* the selected site is the top-level state, the rest travel in sites[] */
+    st.site=S.site; st.moved=mapMoved;
+    st.sites=S.sites.map(function(x){
+      if(x.id===S.site) return {id:x.id, name:x.name, d:null};
+      const d=fullSnap(x.d);
+      return {id:x.id, name:x.name, d:Object.assign({}, d, {shot:(d.shot && d.shot.length<2500000)?d.shot:null})};
+    });
+  }
   return st;
+}
+let lastView=null;
+function curView(){
+  if(!map) return lastView;
+  const c=map.getCenter(); return {lat:c.lat,lng:c.lng,z:map.getZoom()};
 }
 let capWarned=false;
 function touch(){
@@ -1491,24 +1726,17 @@ function touch(){
         store.setItem(AUTOKEY, JSON.stringify(st));
         if(!capWarned){ capWarned=true; toast("Autosave full — captures held in memory only. Back up to a file."); }
       }catch(e2){
-        if(!capWarned){ capWarned=true; toast("Autosave full — back up to a file."); }
+        try{
+          const st=serialize(); st.caps=[]; st.shot=null;
+          (st.sites||[]).forEach(function(x){ if(x.d) x.d.shot=null; });
+          store.setItem(AUTOKEY, JSON.stringify(st));
+        }catch(e3){}
+        if(!capWarned){ capWarned=true; toast("Autosave full — map images not saved. Back up to a file."); }
       }
     }
   }, 500);
 }
-function applyState(st){
-  if(!st) return;
-  S.v=st.v||{};
-  S.multi.optype=new Set(st.optype||[]); S.multi.occ=new Set(st.occ||[]);
-  S.multi.hazchips=new Set(st.hazchips||[]);
-  S.autof=st.autof||{};
-  if(st.ev && typeof loadEvent==="function"){ loadEvent(st.ev); }
-  S.captures=(st.caps||[]).map(c=>({id:c.id||++S.mid, url:c.url, w:c.w, h:c.h, caption:c.caption||""}));
-  renderCaps();
-  S.route={live:(st.route&&st.route.live)||[], shot:(st.route&&st.route.shot)||[]};
-  drawRoute();
-  setRoads(!!st.roads);
-  setLabels(st.labels!==false);
+function refreshForm(){
   $$("[data-k]").forEach(function(el){
     if(el.tagName==="INPUT"||el.tagName==="TEXTAREA") el.value=S.v[el.getAttribute("data-k")]||"";
   });
@@ -1518,24 +1746,194 @@ function applyState(st){
   });
   $("#othWrap").style.display=S.multi.optype.has("Other")?"":"none";
   $$(".seg[data-k]").forEach(function(seg){
+    if(seg.id==="mapModeSeg") return;
     const k=seg.getAttribute("data-k"), val=S.v[k]||"";
     seg.querySelectorAll("button").forEach(b=>b.classList.toggle("on", b.getAttribute("data-val")===val));
   });
+}
+let shotTok=0;
+/* markers, route, screenshot and view — from a saved op or a site snapshot */
+function loadMapState(d){
+  const ae=document.activeElement; if(ae && ae.blur) ae.blur();   /* lists skip re-render while focused */
+  S.autof=Object.assign({}, d.autof||{});
+  S.route={live:((d.route&&d.route.live)||[]).slice(), shot:((d.route&&d.route.shot)||[]).slice()};
+  const mode=d.mapMode||"live";
+  siteLoading=true;
+  S.mapMode=mode;
+  drawRoute();
   S.markers.forEach(function(m){ if(m.lm && map) map.removeLayer(m.lm); });
   S.markers=[];
-  (st.live||[]).forEach(m=>addLiveMarker(m.type,m.lat,m.lng,m.label,m.addr,m.ed));
-  (st.shotM||[]).forEach(m=>S.markers.push({id:++S.mid,mode:"shot",type:m.type,rx:m.rx,ry:m.ry,label:m.label||""}));
-  if(st.shot){
+  (d.live||[]).forEach(m=>addLiveMarker(m.type,m.lat,m.lng,m.label,m.addr,m.ed));
+  (d.shotM||[]).forEach(m=>S.markers.push({id:++S.mid,mode:"shot",type:m.type,rx:m.rx,ry:m.ry,label:m.label||""}));
+  siteLoading=false;
+  const tok=++shotTok;
+  S.shot=null; S.shotURL=d.shot||null;
+  if(d.shot){
     const img=new Image();
-    img.onload=function(){ S.shot={img:img,w:img.naturalWidth,h:img.naturalHeight}; S.shotURL=st.shot; drawShot(); };
-    img.src=st.shot;
-  } else { S.shot=null; S.shotURL=null; drawShot(); }
-  if(st.view && map){ map.setView([st.view.lat,st.view.lng],st.view.z); mapMoved=true; }
-  const mode=st.mapMode||"live";
+    img.onload=function(){ if(tok!==shotTok) return; S.shot={img:img,w:img.naturalWidth,h:img.naturalHeight}; drawShot(); };
+    img.src=d.shot;
+  }
+  drawShot();
+  if(d.view){ lastView=d.view; if(map) map.setView([d.view.lat,d.view.lng],d.view.z); }
   $$("#mapModeSeg button").forEach(b=>b.classList.toggle("on", b.getAttribute("data-val")===mode));
   setMapMode(mode);
-  renderRosterChips();
 }
+function applyState(st){
+  if(!st) return;
+  S.v=Object.assign({}, st.v||{});
+  S.multi.optype=new Set(st.optype||[]); S.multi.occ=new Set(st.occ||[]);
+  S.multi.hazchips=new Set(st.hazchips||[]);
+  if(st.ev && typeof loadEvent==="function"){ loadEvent(st.ev); }
+  S.captures=(st.caps||[]).map(c=>({id:c.id||++S.mid, url:c.url, w:c.w, h:c.h, caption:c.caption||""}));
+  renderCaps();
+  setRoads(!!st.roads);
+  setLabels(st.labels!==false);
+  const list=Array.isArray(st.sites) ? st.sites.filter(x=>x && x.id) : [];
+  if(list.length>1 && list.some(x=>x.id===st.site)){
+    S.sites=list.map(x=>({id:x.id, name:x.name||"", d:x.d ? JSON.parse(JSON.stringify(x.d)) : null}));
+    S.sites.forEach(x=>{ if(x.d) (x.d.live||[]).forEach(m=>{ delete m.id; }); });
+    S.site=st.site;
+  } else { S.sites=[{id:1,name:"",d:null}]; S.site=1; }
+  refreshForm();
+  loadMapState(st);
+  mapMoved = list.length>1 ? !!st.moved : !!(st.view && map);
+  renderRosterChips(); renderSites();
+}
+
+/* ============ sites — several addresses on one op ============ */
+const SITE_MAX=6;
+/* everything that belongs to one address; every other field is shared by the whole op */
+const SITE_KEYS=new Set(["oploc","ccp1","ccp2","aep1","aep2","staging","ccpcov","hazards","hazmat","hazdet",
+  "faw","fawdet","fdline","fdlineloc","firesig","burnplan",
+  "ut_g_s","ut_g_d","ut_g_loc","ut_e_s","ut_e_d","ut_e_loc","ut_w_s","ut_w_d","ut_w_loc","utreq","utreqtime",
+  "commfd","fddept","fdpoc","fdradio","fdnot","fdbrf","fdstg","fdstgloc","lzloc","lzhaz"]);
+let pinning=false;
+
+function siteNo(id){ return id ? S.sites.findIndex(x=>String(x.id)===String(id))+1 : 0; }
+function siteTitle(st,i){ return "Site "+(i+1)+(st.name?" — "+st.name:""); }
+function siteName(id){ const i=siteNo(id)-1; return i<0 ? "" : siteTitle(S.sites[i],i); }
+function fullSnap(d){
+  return Object.assign({v:{},occ:[],hazchips:[],mapMode:"live",live:[],shotM:[],autof:{},route:{live:[],shot:[]},shot:null,view:null,moved:false}, d||{});
+}
+function snapSite(){
+  const vv={}; SITE_KEYS.forEach(k=>{ if(S.v[k]) vv[k]=S.v[k]; });
+  return { v:vv, occ:Array.from(S.multi.occ), hazchips:Array.from(S.multi.hazchips), mapMode:S.mapMode,
+    live:S.markers.filter(m=>m.mode==="live").map(m=>({id:m.id,type:m.type,lat:m.lat,lng:m.lng,label:m.label,addr:m.addr||null,ed:!!m.labelEdited})),
+    shotM:S.markers.filter(m=>m.mode==="shot").map(m=>({type:m.type,rx:m.rx,ry:m.ry,label:m.label})),
+    autof:Object.assign({},S.autof), route:{live:S.route.live.slice(), shot:S.route.shot.slice()},
+    shot:S.shotURL||null, view:curView(), moved:mapMoved };
+}
+function openSite(id){
+  const st=S.sites.find(x=>x.id===id); if(!st) return;
+  const d=fullSnap(st.d);
+  SITE_KEYS.forEach(k=>{ delete S.v[k]; });
+  Object.assign(S.v, d.v);
+  S.multi.occ=new Set(d.occ); S.multi.hazchips=new Set(d.hazchips);
+  S.site=id; st.d=null;
+  refreshForm(); loadMapState(d);
+  mapMoved=!!d.moved;
+  renderSites(); touch();
+}
+function stashSite(){ const cur=S.sites.find(x=>x.id===S.site); if(cur) cur.d=snapSite(); }
+function siteBusy(){ if(pinning) toast("Placing pins — wait for that to finish"); return pinning; }
+function switchSite(id){
+  if(id===S.site || siteBusy()) return;
+  stashSite(); openSite(id); toast(siteName(id));
+}
+function addSite(){
+  if(siteBusy()) return;
+  if(S.sites.length>=SITE_MAX){ toast(SITE_MAX+" sites max"); return; }
+  stashSite();
+  const id=Math.max.apply(null,S.sites.map(x=>x.id))+1;
+  const v0=curView();
+  S.sites.push({id:id, name:"", d:fullSnap({view:v0})});
+  openSite(id); toast(siteName(id)+" added — blank");
+  const top=$("#siteBar"); if(top && top.scrollIntoView) window.scrollTo(0, Math.max(0, top.offsetTop-90));
+}
+function removeSite(id){
+  if(S.sites.length<2 || siteBusy()) return;
+  const i=S.sites.findIndex(x=>x.id===id), was=siteName(id);
+  S.sites.splice(i,1);
+  for(let k=1;k<=10;k++) if(String(S.v["med"+k+"s"]||"")===String(id)) delete S.v["med"+k+"s"];
+  openSite(S.sites[Math.max(0,i-1)].id);
+  toast(was+" removed");
+}
+/* an address lookup that finished after the TL moved to another site */
+function lateGeo(sid, m, s){
+  const st=S.sites.find(x=>x.id===sid); if(!st || sid===S.site || !st.d) return;
+  const mm=(st.d.live||[]).find(x=>x.id===m.id && x.lat===m.lat && x.lng===m.lng); if(!mm) return;
+  const old=mkValue(Object.assign({mode:"live"},mm));
+  mm.addr=s; if(!mm.label && !mm.ed) mm.label=s;
+  (FIELD_BIND[mm.type]||[]).forEach(function(f){
+    if(st.d.autof[f]===old && st.d.v[f]===old){ st.d.v[f]=s; st.d.autof[f]=s; }
+  });
+  touch();
+}
+function tagScope(){
+  const multi=S.sites.length>1, t="Site "+siteNo(S.site);
+  $$("#viewSheet .sitetag").forEach(el=>{ if(el.id!=="importSite") el.remove(); });
+  const imp=$("#importSite"); if(imp) imp.textContent = multi ? "Location details go to "+t+"." : "";
+  if(!multi) return;
+  const tag=function(host){ const el=document.createElement("small"); el.className="sitetag"; el.textContent="· "+t; host.appendChild(document.createTextNode(" ")); host.appendChild(el); };
+  $$("#viewSheet section.sec").forEach(function(sec){
+    const keys=Array.from(sec.querySelectorAll("[data-k]")).map(el=>el.getAttribute("data-k"));
+    const bar=sec.querySelector(".bar");
+    if(keys.length && keys.every(k=>SITE_KEYS.has(k) || k==="mapmode")) tag(bar);
+    else sec.querySelectorAll("[data-k]").forEach(function(el){
+      if(!SITE_KEYS.has(el.getAttribute("data-k"))) return;
+      const lab=el.closest(".fld") && el.closest(".fld").querySelector("label"); if(lab) tag(lab);
+    });
+  });
+}
+function renderMedSites(){
+  $$("button[data-ms]").forEach(function(b){
+    const n=siteNo(S.v["med"+b.getAttribute("data-ms")+"s"]);
+    b.textContent = n ? "S"+n : "—"; b.classList.toggle("set", !!n);
+  });
+}
+function renderSites(){
+  const multi=S.sites.length>1, bar=$("#siteBar"), ed=$("#siteEdit");
+  document.body.classList.toggle("multi", multi);
+  bar.innerHTML="";
+  const tabs=[];
+  if(multi) S.sites.forEach(function(st,i){
+    const b=document.createElement("button"); b.type="button";
+    b.textContent=st.name ? (i+1)+" · "+st.name : "Site "+(i+1);
+    b.classList.toggle("on", st.id===S.site);
+    b.addEventListener("click", function(){ switchSite(st.id); });
+    bar.appendChild(b); tabs.push(b);
+  });
+  const add=document.createElement("button"); add.type="button"; add.className="btn-ghost"; add.id="btnAddSite";
+  add.textContent=multi ? "+ Site" : "+ Add another site";
+  add.addEventListener("click", addSite);
+  bar.appendChild(add);
+  ed.innerHTML="";
+  if(multi){
+    const st=S.sites.find(x=>x.id===S.site), ix=siteNo(S.site)-1;
+    ed.innerHTML='<div class="inline" style="margin-top:10px"><div class="fld"><label>Site '+(ix+1)+' name — optional</label>'+
+      '<input type="text" id="siteNm" placeholder="e.g. Main St target"></div>'+
+      '<div class="fld tight"><label>&nbsp;</label><button type="button" class="btn-ghost" id="btnDelSite">Remove site</button></div></div>'+
+      '<div class="hint" style="margin-top:8px">Sections tagged in amber belong to this site. Everything else is shared by the whole op.</div>';
+    $("#siteNm").value=st.name;
+    $("#siteNm").addEventListener("input", function(e){ st.name=e.target.value; tabs[ix].textContent=st.name ? (ix+1)+" · "+st.name : "Site "+(ix+1); touch(); });
+    $("#btnDelSite").addEventListener("click", function(){
+      const b=this;
+      if(b.dataset.armed==="1") return removeSite(st.id);
+      b.dataset.armed="1"; b.textContent="Tap again to remove";
+      setTimeout(function(){ b.dataset.armed="0"; b.textContent="Remove site"; }, 4000);
+    });
+    const on=tabs[ix]; if(on) bar.scrollLeft=Math.max(0, on.offsetLeft-60);
+  }
+  tagScope(); renderMedSites();
+}
+document.addEventListener("click", function(e){
+  const b=e.target.closest && e.target.closest("button[data-ms]"); if(!b) return;
+  const k="med"+b.getAttribute("data-ms")+"s", ids=[""].concat(S.sites.map(x=>String(x.id)));
+  S.v[k]=ids[(Math.max(0,ids.indexOf(String(S.v[k]||"")))+1)%ids.length];
+  renderMedSites(); touch();
+});
+function setHdr(){ const t=$("header.top"); if(t) document.documentElement.style.setProperty("--hdr", t.offsetHeight+"px"); }
+window.addEventListener("resize", setHdr); setHdr();
 
 function getSaves(){ if(!store) return []; try{ return JSON.parse(store.getItem(SAVEKEY)||"[]"); }catch(e){ return []; } }
 function putSaves(a){ if(!store) return; try{ store.setItem(SAVEKEY, JSON.stringify(a)); }catch(e){ toast("Save failed — device storage full"); } }
@@ -1649,7 +2047,7 @@ function putRoster(r, custom){
 function medNames(){ const out=[]; for(let i=1;i<=10;i++) out.push((S.v["med"+i+"n"]||"").trim()); return out; }
 function toggleMedic(name){
   const names=medNames(), idx=names.indexOf(name);
-  if(idx>=0){ setField("med"+(idx+1)+"n",""); setField("med"+(idx+1)+"a",""); }
+  if(idx>=0){ setField("med"+(idx+1)+"n",""); setField("med"+(idx+1)+"a",""); delete S.v["med"+(idx+1)+"s"]; renderMedSites(); }
   else{
     const slot=names.findIndex(n=>!n);
     if(slot<0){ toast("All 10 slots filled"); return; }
@@ -1726,25 +2124,58 @@ function wxCoords(){
     } else { const c=map?map.getCenter():{lat:41.68,lng:-70.33}; res({lat:c.lat,lng:c.lng,src:"map"}); }
   });
 }
+function localISO(d){ return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
+function wxLine(t,feels,code,dir,wind,gust,pop){
+  let wx=Math.round(t)+"\u00B0F";
+  if(feels!=null && Math.abs(feels-t)>=6) wx+=" (feels "+Math.round(feels)+"\u00B0)";
+  const cond=wmo(code); if(cond) wx+=", "+cond;
+  if(pop!=null && pop>=15) wx+=", "+Math.round(pop)+"% precip";
+  return wx+", wind "+compass(dir)+" "+Math.round(wind)+" G "+Math.round(gust)+" mph";
+}
+/* Op date set → that date, at brief time if there is one, else the day's range. No date → right now. */
 $("#btnWx").addEventListener("click", async function(){
   const b=this; b.disabled=true; b.textContent="…";
   try{
+    const now=new Date(), today=localISO(now);
+    let day=v("date")||today, brief=v("brief");
+    const ahead=Math.round((new Date(day+"T12:00")-new Date(today+"T12:00"))/864e5);
+    if(ahead>15){ toast("Forecast only reaches 15 days out — op is "+ahead+" days away"); return; }
+    if(ahead<-1){ toast("Op date is in the past — check the date"); return; }
+    if(ahead===-1){ day=today; brief=""; }                                  /* op ran past midnight */
+    if(day===today && brief && +brief.slice(0,2)<now.getHours()) brief="";  /* already under way → current */
     const c=await wxCoords();
+    const nowMode=(day===today && !brief);
     const u="https://api.open-meteo.com/v1/forecast?latitude="+c.lat.toFixed(4)+"&longitude="+c.lng.toFixed(4)+
-      "&current=temperature_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m"+
-      "&daily=sunrise,sunset&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto&forecast_days=1";
+      (nowMode ? "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m"+
+                 "&daily=sunrise,sunset&forecast_days=1"
+               : "&hourly=temperature_2m,apparent_temperature,precipitation_probability,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m"+
+                 "&daily=sunrise,sunset,temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant"+
+                 "&start_date="+day+"&end_date="+day)+
+      "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FNew_York";
     const d=await (await fetch(u)).json();
-    const cur=d.current;
-    let wx=Math.round(cur.temperature_2m)+"\u00B0F";
-    if(Math.abs(cur.apparent_temperature-cur.temperature_2m)>=6) wx+=" (feels "+Math.round(cur.apparent_temperature)+"\u00B0)";
-    const cond=wmo(cur.weather_code); if(cond) wx+=", "+cond;
-    wx+=", wind "+compass(cur.wind_direction_10m)+" "+Math.round(cur.wind_speed_10m)+" G "+Math.round(cur.wind_gusts_10m)+" mph";
+    if(!d || d.error || !d.daily) throw new Error("no data");
+    let wx="", what="";
+    const hi=(brief && d.hourly) ? d.hourly.time.indexOf(day+"T"+brief.slice(0,2)+":00") : -1;
+    if(hi>=0 && d.hourly.temperature_2m[hi]!=null){
+      const H=d.hourly;
+      wx=wxLine(H.temperature_2m[hi],H.apparent_temperature[hi],H.weather_code[hi],H.wind_direction_10m[hi],H.wind_speed_10m[hi],H.wind_gusts_10m[hi],H.precipitation_probability[hi]);
+      what=evShort(day)+" "+brief.replace(":","")+" forecast";
+    } else if(nowMode && d.current){
+      const C=d.current;
+      wx=wxLine(C.temperature_2m,C.apparent_temperature,C.weather_code,C.wind_direction_10m,C.wind_speed_10m,C.wind_gusts_10m,null);
+      what="current conditions";
+    } else {
+      const D=d.daily;
+      if(D.temperature_2m_max[0]==null) throw new Error("no data");
+      wx="Hi "+Math.round(D.temperature_2m_max[0])+" / Lo "+wxLine(D.temperature_2m_min[0],null,D.weather_code[0],D.wind_direction_10m_dominant[0],D.wind_speed_10m_max[0],D.wind_gusts_10m_max[0],D.precipitation_probability_max[0]);
+      what=evShort(day)+" all-day forecast — add a brief time for that hour";
+    }
     setField("weather", wx);
-    if(d.daily && d.daily.sunrise && d.daily.sunrise[0]){
+    if(d.daily.sunrise && d.daily.sunrise[0]){
       setField("sunrise", d.daily.sunrise[0].slice(11,16));
       setField("sunset",  d.daily.sunset[0].slice(11,16));
     }
-    toast("WX + sun times filled ("+(c.src==="map"?"map location":"device location")+")");
+    toast("WX filled — "+what+" ("+(c.src==="map"?"map location":"device location")+")");
   }catch(err){ toast("WX unavailable — check signal"); }
   finally{ b.disabled=false; b.textContent="Auto WX"; }
 });
@@ -2020,6 +2451,10 @@ function parseOpPlan(raw, roster){
 
 /* ---- place pins from an imported plan (forward geocode, rate-limited) ---- */
 async function placePins(pins){
+  pinning=true;
+  try{ await placePinsRun(pins); } finally{ pinning=false; }
+}
+async function placePinsRun(pins){
   let ok=0;
   for(let i=0;i<pins.length;i++){
     const q=(pins[i].address||"").trim();
@@ -2706,7 +3141,7 @@ if(store){
   renderSaves();
 }
 renderRosterChips(); renderRosterEditor(); renderCaps(); updateRouteBar();
-syncEvFields(); renderStaff(); renderEvList();
+syncEvFields(); renderStaff(); renderEvList(); renderSites();
 </script>
 </body>
 </html>
